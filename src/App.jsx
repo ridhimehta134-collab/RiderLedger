@@ -107,7 +107,7 @@ const cash = value =>
   })}`;
 
 function normalise(text) {
-  return String(text || "")
+  return text
     .toLowerCase()
     .replace(/[०-९]/g, digit => "0123456789"["०१२३४५६७८९".indexOf(digit)])
     .replace(/़/g, "")
@@ -118,175 +118,372 @@ function normalise(text) {
 
 function numberWords(text) {
   const s = normalise(text);
-  const grouped = s.match(/\b\d{1,3}(?:[ ]\d{3})+(?:\.\d+)?\b/);
-  if (grouped) return Number(grouped[0].replace(/ /g, ""));
+
+  // Prefer a complete grouped numeric value, e.g. 50 000 or 50,000.
+  const grouped = s.match(/\b\d{1,3}(?:[ ,]\d{3})+(?:\.\d+)?\b/);
+  if (grouped) return Number(grouped[0].replace(/[ ,]/g, ""));
   const numeric = s.match(/\b\d+(?:\.\d+)?\b/);
   if (numeric) return Number(numeric[0]);
+
   const words = s.match(/[a-z]+|[\u0900-\u097f]+/g) || [];
-  const map = {
-    ...EN, ...HI, ...ROMAN,
-    thirty:30, forty:40, fifty:50, sixty:60, seventy:70, eighty:80, ninety:90,
-    hundred:100, sau:100, so:100, hazaar:1000, hajar:1000, thousand:1000,
-    "सौ":100, "हजार":1000, "हज़ार":1000,
-    "सत्तर":70, "अस्सी":80, "नब्बे":90
+  const small = {
+    ...EN,
+    thirty: 30, forty: 40, fifty: 50, sixty: 60,
+    seventy: 70, eighty: 80, ninety: 90,
+    sau: 100, so: 100, hundred: 100,
+    hazaar: 1000, hajar: 1000, thousand: 1000,
+    "सौ": 100, "हज़ार": 1000, "हजार": 1000,
+    "पचास": 50, "सत्तर": 70, "अस्सी": 80, "नब्बे": 90
   };
-  let total=0, current=0, found=false;
-  for (const w of words) {
-    const v=map[w]; if (v == null) continue; found=true;
-    if (v===100) current=(current||1)*100;
-    else if (v===1000) { total+=(current||1)*1000; current=0; }
-    else current+=v;
+  let total = 0;
+  let current = 0;
+  let found = false;
+  for (const word of words) {
+    const value = small[word] ?? HI[word] ?? ROMAN[word];
+    if (value === undefined) continue;
+    found = true;
+    if (value === 100) current = (current || 1) * 100;
+    else if (value === 1000) {
+      total += (current || 1) * 1000;
+      current = 0;
+    } else current += value;
   }
-  return found ? total+current : null;
+  return found ? total + current : null;
+}
+
+function findNumberNear(text, pattern) {
+  const match = text.match(pattern);
+  if (!match) return null;
+  return numberWords(match[1]);
 }
 
 function findAmount(text) {
-  const s=normalise(text);
-  // First choice: any numeric amount in an earnings/expense utterance, even without a currency word.
-  const nums=s.match(/(?:₹\s*)?\d+(?:\s*\d{3})*(?:\.\d+)?/g) || [];
-  if (nums.length) {
-    // Prefer a number next to currency, then the first numeric amount in the utterance.
-    const currencyMatch=s.match(/(?:₹|rs\.?|inr|rupees?|रुपये?|रुपया|रु)\s*(\d+(?:\s*\d{3})*(?:\.\d+)?|[०-९]+)/i)
-      || s.match(/(\d+(?:\s*\d{3})*(?:\.\d+)?)\s*(?:rs\.?|inr|rupees?|रुपये?|रुपया|रु)/i);
-    const raw=currencyMatch ? currencyMatch[1] : nums[0].replace(/^₹\s*/, "");
-    const amount=Number(raw.replace(/\s/g,""));
-    if (Number.isFinite(amount)) return amount;
+  const s = normalise(text);
+  const digit = String.raw`(\d{1,3}(?:[ ,]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)`;
+  const currency = String.raw`(?:₹|rs\.?|inr|rupees?|रुपये?|रुपया|रु)`;
+
+  // Currency marker before or after a numeric amount, including 50 000.
+  const currencyPatterns = [
+    new RegExp(`${currency}\\s*${digit}`, "i"),
+    new RegExp(`${digit}\\s*${currency}`, "i")
+  ];
+  for (const pattern of currencyPatterns) {
+    const match = s.match(pattern);
+    if (match) {
+      const raw = match.slice(1).find(part => part && /\d/.test(part));
+      if (raw) return Number(raw.replace(/[ ,]/g, ""));
+    }
   }
-  // Word-number amounts: “छह सौ कमाए”, “chhe sau kamaye”, “earned six hundred”.
-  const words=s.match(/[a-z]+|[\u0900-\u097f]+/g) || [];
-  const verbWords=["earned","earn","earning","owned","own","made","received","got","income","payout","kamaye","kamaya","kamai","kamayein","कमाए","कमाया","कमाई","कमाएंगे","कमाएगी","कमाएगा","मिले","मिला"];
-  const verbIndex=words.findIndex(w=>verbWords.includes(w));
-  if (verbIndex>=0) {
-    for (let n=3;n>=1;n--) {
-      const after=numberWords(words.slice(verbIndex+1,verbIndex+1+n).join(" "));
-      if (after!=null) return after;
-      const before=numberWords(words.slice(Math.max(0,verbIndex-n),verbIndex).join(" "));
-      if (before!=null) return before;
+
+  // Amounts do not require the speaker to say "rupees".
+  const amountVerbs = String.raw`(?:earned|earn|earning|owned|own|made|received|got|income|payout|kamaye|kamaya|kamai|kamayein|kamaye|कमाए|कमाया|कमाई|कमाएंगे|कमाएगी|कमाएगा|मिले|मिला|कमाया)`;
+  const afterVerb = new RegExp(`${amountVerbs}\\s+(?:about\\s+|around\\s+)?(${digit}|[a-z]+(?:\\s+[a-z]+){0,2}|[\\u0900-\\u097f]+(?:\\s+[\\u0900-\\u097f]+){0,2})`, "i");
+  const match = s.match(afterVerb);
+  if (match) {
+    const amount = numberWords(match[1]);
+    if (amount !== null) return amount;
+  }
+
+  // Hindi/Hinglish constructions: "छह सौ ... कमाए", "chhe sau kamaye".
+  const beforeVerb = new RegExp(`((?:\\d{1,3}(?:[ ,]\\d{3})*|[a-z]+(?:\\s+[a-z]+){0,2}|[\\u0900-\\u097f]+(?:\\s+[\\u0900-\\u097f]+){0,2}))\\s+(?:रुपये?|रुपया|रु|rupees?|rs\\.?|inr)?\\s*${amountVerbs}`, "i");
+  const before = s.match(beforeVerb);
+  if (before) {
+    const amount = numberWords(before[1]);
+    if (amount !== null) return amount;
+  }
+
+  // Numeric amount anywhere in a clear earnings/expense command.
+  if (new RegExp(amountVerbs, "i").test(s) || /spent|paid|kharch|खर्च/i.test(s)) {
+    const numeric = s.match(new RegExp(digit));
+    if (numeric) return Number(numeric[1].replace(/[ ,]/g, ""));
+    const words = s.match(/[a-z]+|[\\u0900-\\u097f]+/g) || [];
+    for (let i = 0; i < words.length; i++) {
+      const value = numberWords(words.slice(i, i + 3).join(" "));
+      if (value !== null) return value;
     }
   }
   return null;
 }
 
 function detectPlatform(text, fallback) {
-  const s=normalise(text);
-  if (/\b(?:zomato|tomato|tamato|tamatar|tomatto|zomatto)\b|टमाटर|टमाटो|टोमाटो|जोमैटो|जोमाटो|जोमेटो|ज़ोमैटो|ज़ोमैटो/u.test(s)) return "Zomato";
-  if (/\b(?:rapido|rapiddo)\b|रैपिडो|रैपीडो/u.test(s)) return "Rapido";
-  if (/\bswiggy\b|स्विगी/u.test(s)) return "Swiggy";
-  if (/\bblinkit\b|ब्लिंकिट/u.test(s)) return "Blinkit";
-  if (/\bzepto\b|ज़ेप्टो|जेप्टो/u.test(s)) return "Zepto";
-  if (/\b(?:uber|उबर)\b/u.test(s)) return "Uber";
-  if (/\b(?:ola|ओला)\b/u.test(s)) return "Ola";
-  if (/\bporter\b|पोर्टर/u.test(s)) return "Porter";
-  return PLATFORMS.find(x=>s.includes(x.toLowerCase())) || fallback;
+  const s = normalise(text);
+  // Speech-to-text commonly renders Zomato as tomato/tamatar in Hindi.
+  const zomatoAliases = /\b(?:zomato|tomato|tamato|tamatar)\b|टमाटर|टमाटो|टोमाटो|जोमैटो|जोमाटो/iu;
+  if (zomatoAliases.test(s)) return "Zomato";
+
+  const swiggyAliases = /\bswiggy\b|स्विगी/iu;
+  if (swiggyAliases.test(s)) return "Swiggy";
+
+  return PLATFORMS.find(platform =>
+    s.includes(platform.toLowerCase())
+  ) || fallback;
 }
 
 function detectWorker(text, fallback) {
-  const s=normalise(text);
-  if (/bike.?taxi|rapido|रैपिडो|राइड|rides?|ride|सवारी/.test(s)) return "bike_taxi";
-  if (/parcel|courier|amazon flex|shadowfax|delhivery|ekart|xpressbees|पार्सल|कूरियर/.test(s)) return "courier";
-  if (/uber|ola|ride.?hail|cab|taxi|ट्रिप/.test(s)) return "driver";
-  if (/delivery|deliveries|orders?|डिलीवरी|ऑर्डर/.test(s)) return "delivery";
+  const s = text.toLowerCase();
+
+  if (/bike.?taxi|rapido|बाइक टैक्सी|रैपिडो/.test(s)) {
+    return "bike_taxi";
+  }
+
+  if (/parcel|courier|amazon flex|shadowfax|delhivery|ekart|xpressbees|पार्सल|कूरियर/.test(s)) {
+    return "courier";
+  }
+
+  if (/uber|ola|ride.?hail|cab|taxi|ट्रिप|सवारी/.test(s)) {
+    return "driver";
+  }
+
+  if (/delivery|deliveries|swiggy|zomato|blinkit|zepto|डिलीवरी|ऑर्डर/.test(s)) {
+    return "delivery";
+  }
+
   return fallback;
 }
 
 function detectCategory(text) {
-  const s=normalise(text);
+  const s = text.toLowerCase();
+
   if (/fuel|petrol|diesel|पेट्रोल|डीजल|ईंधन/.test(s)) return "Fuel";
   if (/food|lunch|dinner|breakfast|खाना|भोजन/.test(s)) return "Food";
-  if (/repair|service|puncture|tyre|tire|maintenance|मरम्मत|सर्विस/.test(s)) return "Vehicle maintenance";
-  if (/recharge|mobile|internet|रिचार्ज|मोबाइल/.test(s)) return "Mobile recharge";
+  if (/repair|service|puncture|tyre|tire|maintenance|मरम्मत|सर्विस/.test(s)) {
+    return "Vehicle maintenance";
+  }
+  if (/recharge|mobile|internet|रिचार्ज|मोबाइल/.test(s)) {
+    return "Mobile recharge";
+  }
   if (/parking|toll|पार्किंग|टोल/.test(s)) return "Parking / toll";
+
   return "Other";
 }
-
 function parseCommand(original, defaults) {
-  const text=normalise(original);
-  if (!text) return { error:"Please enter a work update first." };
-  const drafts=[];
-  const expense=/spent|paid|expense|cost|bought|kharch|kharcha|खर्च|भरा|दिए|खरीदा/i.test(text);
-  const income=/earned|earn|earning|owned|own|made|income|payout|received|got|kamaye|kamaya|kamai|kamayein|कमाए|कमाया|कमाई|कमाएंगे|कमाएगी|कमाएगा|मिले|मिला/i.test(text);
+  const text = normalise(original);
 
+  if (!text) {
+    return { error: "Please enter a work update first." };
+  }
+
+  const worker = detectWorker(text, defaults.worker);
+  const platform = detectPlatform(text, defaults.platform);
+
+  const workerUnit =
+    WORKERS.find(item => item.value === worker)?.unit || "jobs";
+
+  const drafts = [];
+
+  const expense =
+    /spent|paid|expense|cost|bought|kharch|kharcha|खर्च|भरा|दिए|खरीदा/i.test(text);
+
+  const income =
+    /earned|earn|earning|owned|own|made|income|payout|received|got|kamaye|kamaya|kamai|kamayein|कमाए|कमाया|कमाई|कमाएंगे|कमाएगी|कमाएगा|मिले|मिला/i.test(text);
+
+  // Waiting keywords and duration units.
+  const waiting =
+    /wait|waiting|waited|intezar|intazaar|rukna|ruka|ruki|ruke|wait kiya|wait kara|wait karna|इंतजार|प्रतीक्षा|वेट|वेटिंग|रुका|रुकी|रुके|रुकना|पड़ा|पड़ी|मिनट|मिनिट|minutes?|mins?\b/i.test(text);
+
+  const incident =
+    /problem|issue|complaint|incident|समस्या|शिकायत|गलत पता/i.test(text);
+
+ // Detect completed work independently of waiting time.
+// A sentence can contain deliveries AND waiting time.
+const work =
+  /deliveries|delivery|orders|rides|ride|trips|trip|parcels|parcel|jobs|job|डिलीवरी|ऑर्डर|राइड|पार्सल/.test(text);
   if (expense) {
-    const amount=findAmount(text);
-    if (!(amount>0)) return {error:"I found an expense, but not its amount. Please include the amount."};
-    const platform=detectPlatform(text,defaults.platform);
-    const worker=detectWorker(text,defaults.worker);
-    const category=detectCategory(text);
-    drafts.push({kind:"expense",title:`${category} expense`,amount,category,platform,worker,detail:original});
+    const amount = findAmount(text);
+
+    if (!(amount > 0)) {
+      return {
+        error: "I found an expense, but not its amount. Please include the amount."
+      };
+    }
+
+    const category = detectCategory(text);
+
+    drafts.push({
+      kind: "expense",
+      title: `${category} expense`,
+      amount,
+      category,
+      platform,
+      worker,
+      detail: original
+    });
   }
+
   if (income) {
-    const amount=findAmount(text);
-    if (!(amount>0)) return {error:"I found earnings, but not the amount. Please say or type the amount, for example ₹600."};
-    const platform=detectPlatform(text,defaults.platform);
-    const worker=detectWorker(text,defaults.worker);
-    drafts.push({kind:"income",title:"Recorded earnings",amount,platform,worker,detail:original});
+    const amount = findAmount(text);
+
+    if (!(amount > 0)) {
+      return {
+        error: "I found earnings, but not the amount."
+      };
+    }
+
+    drafts.push({
+      kind: "income",
+      title: "Recorded earnings",
+      amount,
+      platform,
+      worker,
+      detail: original
+    });
   }
 
-  // Recognise multiple platform/job clauses in one utterance. Each platform gets its own count and worker type.
-  const aliases=[
-    {name:"Zomato",re:/\b(?:zomato|tomato|tamato|tamatar|tomatto|zomatto)\b|टमाटर|टमाटो|टोमाटो|जोमैटो|जोमाटो|जोमेटो|ज़ोमैटो|ज़ोमैटो/giu},
-    {name:"Rapido",re:/\b(?:rapido|rapiddo)\b|रैपिडो|रैपीडो/giu},
-    {name:"Swiggy",re:/\bswiggy\b|स्विगी/giu},
-    {name:"Blinkit",re:/\bblinkit\b|ब्लिंकिट/giu},
-    {name:"Zepto",re:/\bzepto\b|ज़ेप्टो|जेप्टो/giu},
-    {name:"Uber",re:/\buber\b|उबर/giu},
-    {name:"Ola",re:/\bola\b|ओला/giu},
-    {name:"Porter",re:/\bporter\b|पोर्टर/giu}
-  ];
-  // Split coordinated updates first so counts stay attached to the platform in their own clause.
-  const parts=text.split(/\s+(?:and|&|aur|और|फिर)\s+/i).filter(Boolean);
-  const clauses=[];
-  let previousPlatform=defaults.platform;
-  for (const part of parts) {
-    const found=detectPlatform(part, previousPlatform);
-    if (found && PLATFORMS.includes(found)) previousPlatform=found;
-    clauses.push({platform:found || defaults.platform,text:part});
+  // Completed work: first associate each count/unit with the platform in the
+  // same spoken phrase. This is more reliable than global nearest-word matching.
+  // Supports both orders:
+  // "Swiggy पर तीन डिलीवरी और Rapido पर दो राइड"
+  // "तीन डिलीवरी Swiggy के लिए और दो राइड Rapido के लिए"
+  const workUnitPattern = String.raw`(?:deliveries|delivery|deli|rides?|orders?|trips?|parcels?|jobs?|डिलीवरीज़|डिलीवरी|डिलिवरीज़|डिलिवरी|डिली|ऑर्डर्स|ऑर्डर|राइड्स|राइड|सवारी|पार्सल|काम)`;
+  const countToken = String.raw`(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|ek|aik|do|dono|teen|char|chaar|paanch|panch|cheh|chhe|saat|aath|nau|das|gyarah|barah|एक|दो|तीन|चार|पाँच|पांच|छह|सात|आठ|नौ|दस|ग्यारह|बारह|तेरह|चौदह|पंद्रह|सोलह|सत्रह|अठारह|उन्नीस|बीस)`;
+  const workMatches = [];
+  const countUnit = new RegExp(`(${countToken})\\s*(?:completed\\s+|complete\\s+)?(${workUnitPattern})`, 'giu');
+  let workMatch;
+  while ((workMatch = countUnit.exec(text)) !== null) {
+    const count = numberWords(workMatch[1]);
+    if (!(count > 0)) continue;
+    const unitWord = workMatch[2].toLowerCase();
+    const unit = /ride|राइड|सवारी/.test(unitWord) ? 'rides' :
+      /delivery|deli|डिली|डिलिवरी|ऑर्डर/.test(unitWord) ? 'deliveries' :
+      /trip/.test(unitWord) ? 'trips' :
+      /parcel|पार्सल/.test(unitWord) ? 'parcels' : 'jobs';
+    workMatches.push({ count, unit, index: workMatch.index, end: countUnit.lastIndex });
   }
 
-  const jobWord=/deliveries|delivery|orders?|rides?|trips?|parcels?|jobs?|डिलीवरी|ऑर्डर|राइड|पार्सल|सवारी|राइड्स/;
-  const countPattern=/(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|एक|दो|तीन|चार|पाँच|पांच|छह|सात|आठ|नौ|दस|ग्यारह|बारह|ek|do|teen|char|chaar|paanch|cheh|chhe|saat|aath|nau|das|gyarah|barah)/i;
-  let addedJob=false;
-  for (const clause of clauses) {
-    const clauseText = clause.text;
-    if (!jobWord.test(clauseText)) continue;
-    const match=clauseText.match(/(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|एक|दो|तीन|चार|पाँच|पांच|छह|सात|आठ|नौ|दस|ग्यारह|बारह|ek|do|teen|char|chaar|paanch|cheh|chhe|saat|aath|nau|das|gyarah|barah)\s+(?:completed\s+)?(?:rides?|deliveries|orders?|trips?|parcels?|jobs?|डिलीवरी|ऑर्डर|राइड्स?|राइड|पार्सल|सवारी)/i)
-      || clauseText.match(/(?:completed|complete|finished|did|किए|की|किया|करी)\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|एक|दो|तीन|चार|पाँच|पांच|छह|सात|आठ|नौ|दस|ग्यारह|बारह|ek|do|teen|char|chaar|paanch|cheh|chhe|saat|aath|nau|das|gyarah|barah)/i)
-      || clauseText.match(/(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|एक|दो|तीन|चार|पाँच|पांच|छह|सात|आठ|नौ|दस|ग्यारह|बारह|ek|do|teen|char|chaar|paanch|cheh|chhe|saat|aath|nau|das|gyarah|barah)\s*(?:rides?|deliveries|orders?|trips?|parcels?|jobs?|डिलीवरी|ऑर्डर|राइड्स?|राइड|पार्सल|सवारी)/i);
-    let count = match ? numberWords(match[1]) : null;
-    if (!(count > 0)) {
-      const unitMatch = clauseText.match(/rides?|deliveries|orders?|trips?|parcels?|jobs?|डिलीवरी|ऑर्डर|राइड्स?|राइड|पार्सल|सवारी/i);
-      if (unitMatch) {
-        const beforeUnit = clauseText.slice(0, unitMatch.index).trim().split(/\s+/);
-        for (let n = Math.min(4, beforeUnit.length); n >= 1; n--) {
-          const candidate = numberWords(beforeUnit.slice(-n).join(" "));
-          if (candidate != null) { count = candidate; break; }
-        }
+  if (workMatches.length) {
+    const platformAliases = [
+      ['Zomato', /zomato|tomato|tamato|tamatar|टमाटर|टमाटो|टोमाटो|जोमैटो|जोमाटो/giu],
+      ['Swiggy', /swiggy|स्विगी|स्विग्गी/giu],
+      ['Rapido', /rapido|रैपिडो|रैपीडो/giu],
+      ['Blinkit', /blinkit|ब्लिंकिट/giu], ['Zepto', /zepto|ज़ेप्टो|जेप्टो/giu],
+      ['Amazon Flex', /amazon\s*flex|अमेज़न\s*फ्लेक्स/giu],
+      ['Shadowfax', /shadowfax|शैडोफैक्स/giu],
+      ['Delhivery', /delhivery|डेल्हिवरी/giu], ['Ekart', /ekart|ईकार्ट/giu],
+      ['XpressBees', /xpress\s*bees|xpressbees/giu],
+      ['Uber', /uber|उबर/giu], ['Ola', /ola|ओला/giu], ['Porter', /porter|पोर्टर/giu],
+      ['Urban Company', /urban\s*company|अर्बन\s*कंपनी/giu]
+    ];
+    const mentions = [];
+    for (const [name, regex] of platformAliases) {
+      let found;
+      while ((found = regex.exec(text)) !== null) {
+        mentions.push({ name, index: found.index, end: regex.lastIndex });
       }
     }
-    if (!(count > 0)) continue;
-    if (!(count>0)) continue;
-    const localWorker=detectWorker(clause.text, clause.platform==="Rapido" ? "bike_taxi" : defaults.worker);
-    const unit=WORKERS.find(w=>w.value===localWorker)?.unit || "jobs";
-    drafts.push({kind:"job",title:`Completed ${unit}`,count,unit,platform:clause.platform,worker:localWorker,detail:original});
-    addedJob=true;
-  }
-  if (!addedJob && jobWord.test(text) && !income && !expense) {
-    const m=text.match(new RegExp(`${countPattern.source}\\s+(?:rides?|deliveries|orders?|trips?|parcels?|jobs?|डिलीवरी|ऑर्डर|राइड्स?|राइड|पार्सल|सवारी)`,"i"));
-    if (m) {
-      const count=numberWords(m[1]), worker=detectWorker(text,defaults.worker), unit=WORKERS.find(w=>w.value===worker)?.unit||"jobs";
-      if (count>0) drafts.push({kind:"job",title:`Completed ${unit}`,count,unit,platform:detectPlatform(text,defaults.platform),worker,detail:original});
+    mentions.sort((a, b) => a.index - b.index);
+
+    // Split only on common conjunctions, not on Hindi postpositions such as
+    // "के लिए". Each count/work phrase is assigned within its own segment.
+    const separators = [...text.matchAll(/\band\b|और|तथा/giu)];
+    const segmentFor = index => {
+      let start = 0;
+      let end = text.length;
+      for (const separator of separators) {
+        const at = separator.index;
+        if (at < index) start = at + separator[0].length;
+        else { end = at; break; }
+      }
+      return { start, end };
+    };
+
+    for (const item of workMatches) {
+      const segment = segmentFor(item.index);
+      const localMentions = mentions.filter(mention =>
+        mention.index >= segment.start && mention.index < segment.end
+      );
+      const candidateMentions = localMentions.length ? localMentions : mentions;
+      const selectedMention = candidateMentions
+        .map(mention => ({
+          ...mention,
+          distance: item.index >= mention.end
+            ? item.index - mention.end
+            : mention.index >= item.end ? mention.index - item.end : 0
+        }))
+        .sort((a, b) => a.distance - b.distance)[0];
+
+      const selectedPlatform = selectedMention?.name || platform;
+      const selectedWorker = ['Rapido', 'Uber', 'Ola'].includes(selectedPlatform)
+        ? 'bike_taxi'
+        : ['Zomato', 'Swiggy', 'Blinkit', 'Zepto'].includes(selectedPlatform)
+          ? 'delivery' : worker;
+      const selectedUnit = item.unit === 'jobs'
+        ? (selectedWorker === 'bike_taxi' ? 'rides' : workerUnit)
+        : item.unit;
+      drafts.push({
+        kind: 'job', title: `Completed ${selectedUnit}`,
+        count: item.count, unit: selectedUnit,
+        platform: selectedPlatform, worker: selectedWorker, detail: original
+      });
+    }
+  } else if (work) {
+    const count = numberWords(text);
+    if (count > 0) {
+      drafts.push({ kind: 'job', title: `Completed ${workerUnit}`, count,
+        unit: workerUnit, platform, worker, detail: original });
     }
   }
 
-  const waiting=/wait|waiting|waited|intezar|intazaar|रुका|रुकी|रुके|इंतजार|वेटिंग|minutes?|mins?|मिनट/i.test(text);
+  // Waiting-time extraction.
   if (waiting) {
-    const m=text.match(/(\d+|one|two|three|four|five|ten|fifteen|twenty|एक|दो|तीन|चार|पाँच|पांच|छह|सात|आठ|नौ|दस|पंद्रह|बीस|ek|do|teen|char|chaar|paanch|pandrah|bees)\s*(?:minutes?|mins?|मिनट|मिनिट)/i);
-    const minutes=m ? numberWords(m[1]) : null;
-    if (minutes>0) drafts.push({kind:"waiting",title:"Waiting time recorded",minutes,platform:detectPlatform(text,defaults.platform),worker:detectWorker(text,defaults.worker),detail:original});
+    const number =
+      "(\\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|एक|दो|तीन|चार|पाँच|पांच|छह|सात|आठ|नौ|दस|पंद्रह|पन्द्रह|बीस|ek|do|teen|char|chaar|paanch|pandrah|bees)";
+
+    const waitPatterns = [
+      new RegExp(`(?:wait|waiting|waited|intezar|intazaar|इंतजार|प्रतीक्षा|वेट)\\s+(?:for\\s+)?${number}\\s*(?:minutes?|mins?|मिनट|मिनिट)?`, "i"),
+
+      new RegExp(`${number}\\s*(?:minutes?|mins?|मिनट|मिनिट)`, "i"),
+
+      new RegExp(`${number}\\s*(?:minutes?|mins?|मिनट|मिनिट)\\s*(?:wait|waiting|waited|kiya|kara|करा|किया|वेट|इंतजार|इंतज़ार|रुकना|रुका|पड़ा|पड़ी)?`, "i"),
+
+      new RegExp(`(?:रुकना|रुका|रुकी|रुके)\\s*(?:पड़ा|पड़ी|पड़ी)?\\s*${number}\\s*(?:minutes?|mins?|मिनट|मिनिट)`, "i"),
+
+      new RegExp(`${number}\\s*(?:minutes?|mins?|मिनट|मिनिट)\\s*(?:तक)?\\s*(?:रुकना|रुका|रुकी|रुके|पड़ा|पड़ी|पड़ी)`, "i")
+    ];
+
+    let minutes = null;
+
+    for (const pattern of waitPatterns) {
+      minutes = findNumberNear(text, pattern);
+      if (minutes !== null) break;
+    }
+
+    if (minutes === null) {
+      minutes = numberWords(text);
+    }
+
+    if (minutes > 0) {
+      drafts.push({
+        kind: "waiting",
+        title: "Waiting time recorded",
+        minutes,
+        platform,
+        worker,
+        detail: original
+      });
+    } else if (!drafts.length) {
+      return {
+        error: "Please include the waiting duration. Example: Maine 20 minute wait kiya."
+      };
+    }
   }
-  if (/problem|issue|complaint|incident|समस्या|शिकायत|गलत पता/i.test(text)) drafts.push({kind:"incident",title:"Work incident recorded",platform:detectPlatform(text,defaults.platform),worker:detectWorker(text,defaults.worker),detail:original});
-  if (!drafts.length) return {error:"I couldn't identify that update. Try earnings, expenses, completed rides or deliveries, waiting time, or an incident."};
-  return {drafts};
+
+  if (incident) {
+    drafts.push({
+      kind: "incident",
+      title: "Work incident recorded",
+      platform,
+      worker,
+      detail: original
+    });
+  }
+
+  if (!drafts.length) {
+    return {
+      error: "I couldn't identify that update. Try recording earnings, expenses, completed work, waiting time or an incident."
+    };
+  }
+
+  return { drafts };
 }
 
 function isToday(value) {
@@ -327,6 +524,7 @@ function App() {
   const [command, setCommand] = useState("");
   const [pending, setPending] = useState([]);
   const [message, setMessage] = useState("Your workday assistant is ready.");
+  const [copyFeedback, setCopyFeedback] = useState("");
   const [language, setLanguage] = useState("en-IN");
   const [worker, setWorker] = useState("delivery");
   const [platform, setPlatform] = useState("Swiggy");
@@ -395,51 +593,56 @@ function App() {
     return Object.entries(grouped).sort((a, b) => b[1] - a[1]);
   }, [todayEntries]);
 
-  // Keep the preview and copied text identical to the dashboard's
-  // Workday summary (which is based on all saved records in this browser).
   const endOfDayText = useMemo(() => {
     return [
-      "RiderLedger — Workday summary",
+      "RiderLedger — Daily work summary",
       new Date().toLocaleDateString("en-IN", { dateStyle: "long" }),
-      `Recorded income: ${cash(totals.income)}`,
-      `Recorded expenses: ${cash(totals.expense)}`,
-      `Estimated net: ${cash(totals.income - totals.expense)}`,
-      `Completed work: ${totals.jobs}`,
-      `Waiting time: ${totals.waiting} min`,
+      `Recorded earnings: ${cash(todayMetrics.income)}`,
+      `Recorded expenses: ${cash(todayMetrics.expenses)}`,
+      `Estimated net: ${cash(todayMetrics.net)}`,
+      `Completed work: ${todayMetrics.jobs}`,
+      `Waiting time: ${todayMetrics.waiting} minutes`,
+      `Records today: ${todayEntries.length}`,
       "",
-      "Net is an estimate based on records entered here. Platform names are labels only; live platform integrations are not connected.",
-      "Records are saved in this browser."
+      "This summary includes only entries saved in RiderLedger. It is not a verified platform payout statement."
     ].join("\n");
-  }, [totals]);
+  }, [todayMetrics, todayEntries.length]);
 
   async function copyEndOfDaySummary() {
+    // Use the modern Clipboard API first, then fall back to the legacy
+    // selection-based copy method for browsers that block clipboard access.
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(endOfDayText);
-        setMessage("Workday summary copied.");
+        setCopyFeedback("Daily summary copied.");
         return;
       }
     } catch (error) {
-      // Continue to the compatibility fallback below.
+      // Continue to the fallback below.
     }
 
-    // Clipboard API can be unavailable or blocked outside secure contexts.
-    // This fallback supports browsers that still allow document.execCommand.
+    let copyField;
     try {
-      const textarea = document.createElement("textarea");
-      textarea.value = endOfDayText;
-      textarea.setAttribute("readonly", "");
-      textarea.style.position = "fixed";
-      textarea.style.opacity = "0";
-      textarea.style.pointerEvents = "none";
-      document.body.appendChild(textarea);
-      textarea.select();
-      textarea.setSelectionRange(0, textarea.value.length);
+      copyField = document.createElement("textarea");
+      copyField.value = endOfDayText;
+      copyField.setAttribute("readonly", "");
+      copyField.style.position = "fixed";
+      copyField.style.left = "-9999px";
+      copyField.style.top = "0";
+      document.body.appendChild(copyField);
+      copyField.focus();
+      copyField.select();
+      copyField.setSelectionRange(0, copyField.value.length);
       const copied = document.execCommand("copy");
-      document.body.removeChild(textarea);
-      setMessage(copied ? "Workday summary copied." : "Copy is blocked by this browser. Select the summary text to copy it.");
+      if (copied) {
+        setCopyFeedback("Daily summary copied.");
+      } else {
+        setCopyFeedback("Copy failed. Please select the summary text and copy it manually.");
+      }
     } catch (error) {
-      setMessage("Copy is blocked by this browser. Select the summary text to copy it.");
+      setCopyFeedback("Copy failed. Please select the summary text and copy it manually.");
+    } finally {
+      if (copyField?.parentNode) copyField.parentNode.removeChild(copyField);
     }
   }
 
@@ -508,7 +711,7 @@ function App() {
 
     const recogniser = new SpeechRecognition();
 
-    recogniser.lang = language === "hinglish" ? "en-IN" : language;
+    recogniser.lang = language;
     recogniser.interimResults = false;
     // Ask the browser for alternatives; use its highest-confidence transcript.
     recogniser.maxAlternatives = 3;
@@ -760,6 +963,7 @@ function App() {
               <button type="button" className="confirm-button" onClick={copyEndOfDaySummary}>Copy summary</button>
               <button type="button" className="cancel-button" onClick={() => downloadCsv(todayEntries)}>Export today's CSV</button>
             </div>
+            <p className="feature-note" role="status" aria-live="polite">{copyFeedback}</p>
           </div>
 
           <div className="panel feature-panel">
@@ -844,7 +1048,6 @@ function App() {
             >
               <option value="en-IN">English</option>
               <option value="hi-IN">Hindi</option>
-              <option value="hinglish">Hinglish (mixed Hindi + English)</option>
             </select>
 
             <button

@@ -1,0 +1,1196 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import "./App.css";
+
+const KEY = "riderledger-records-v3";
+
+const WORKERS = [
+  { value: "delivery", label: "Delivery partner", unit: "deliveries" },
+  { value: "bike_taxi", label: "Bike-taxi driver", unit: "rides" },
+  { value: "courier", label: "Parcel courier", unit: "parcels" },
+  { value: "driver", label: "Ride-hailing driver", unit: "trips" },
+  { value: "other", label: "Other gig worker", unit: "jobs" }
+];
+
+const PLATFORMS = [
+  "Swiggy", "Zomato", "Blinkit", "Zepto", "Amazon Flex",
+  "Shadowfax", "Delhivery", "Ekart", "XpressBees",
+  "Rapido", "Uber", "Ola", "Porter", "Urban Company",
+  "Other / Independent"
+];
+
+const CATEGORIES = [
+  "Fuel", "Food", "Vehicle maintenance",
+  "Mobile recharge", "Parking / toll", "Other"
+];
+
+const EN = {
+  one: 1, two: 2, three: 3, four: 4, five: 5,
+  six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  eleven: 11, twelve: 12, thirteen: 13, fourteen: 14,
+  fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18,
+  nineteen: 19, twenty: 20
+};
+
+const HI = {
+  "एक": 1, "दो": 2, "तीन": 3, "चार": 4,
+  "पाँच": 5, "पांच": 5, "छह": 6, "सात": 7,
+  "आठ": 8, "नौ": 9, "दस": 10, "ग्यारह": 11,
+  "बारह": 12, "तेरह": 13, "चौदह": 14,
+  "पंद्रह": 15, "सोलह": 16, "सत्रह": 17,
+  "अठारह": 18, "उन्नीस": 19, "बीस": 20,
+  "इक्कीस": 21, "बाईस": 22, "तेईस": 23,
+  "चौबीस": 24, "पच्चीस": 25, "तीस": 30,
+  "चालीस": 40, "पचास": 50, "साठ": 60
+};
+
+const ROMAN = {
+  ek: 1, aik: 1, do: 2, teen: 3, char: 4,
+  chaar: 4, paanch: 5, panch: 5, cheh: 6,
+  chhe: 6, saat: 7, aath: 8, nau: 9, das: 10,
+  gyarah: 11, barah: 12, terah: 13, chaudah: 14,
+  pandrah: 15, solah: 16, satrah: 17, atharah: 18,
+  unnis: 19, bees: 20, ikkis: 21, bais: 22,
+  teis: 23, chaubis: 24, pachis: 25, tees: 30
+};
+
+const SAMPLE_RECORDS = [
+  {
+    id: "sample-1",
+    kind: "income",
+    title: "Platform earnings",
+    amount: 650,
+    platform: "Swiggy",
+    worker: "delivery",
+    detail: "Sample income",
+    createdAt: new Date().toISOString(),
+    sample: true
+  },
+  {
+    id: "sample-2",
+    kind: "expense",
+    title: "Fuel expense",
+    amount: 150,
+    category: "Fuel",
+    platform: "Swiggy",
+    worker: "delivery",
+    detail: "Sample expense",
+    createdAt: new Date().toISOString(),
+    sample: true
+  },
+  {
+    id: "sample-3",
+    kind: "job",
+    title: "Completed deliveries",
+    count: 5,
+    unit: "deliveries",
+    platform: "Swiggy",
+    worker: "delivery",
+    detail: "Sample work entry",
+    createdAt: new Date().toISOString(),
+    sample: true
+  }
+];
+
+function readEntries() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY));
+    if (Array.isArray(saved)) return saved;
+  } catch (error) {
+    console.error("Could not read saved records:", error);
+  }
+  return SAMPLE_RECORDS;
+}
+
+const cash = value =>
+  `₹${Number(value || 0).toLocaleString("en-IN", {
+    maximumFractionDigits: 2
+  })}`;
+
+function normalise(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/[०-९]/g, digit => "0123456789"["०१२३४५६७८९".indexOf(digit)])
+    .replace(/़/g, "")
+    .replace(/[।,!?]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function numberWords(text) {
+  const s = normalise(text);
+  const grouped = s.match(/\b\d{1,3}(?:[ ]\d{3})+(?:\.\d+)?\b/);
+  if (grouped) return Number(grouped[0].replace(/ /g, ""));
+  const numeric = s.match(/\b\d+(?:\.\d+)?\b/);
+  if (numeric) return Number(numeric[0]);
+  const words = s.match(/[a-z]+|[\u0900-\u097f]+/g) || [];
+  const map = {
+    ...EN, ...HI, ...ROMAN,
+    thirty:30, forty:40, fifty:50, sixty:60, seventy:70, eighty:80, ninety:90,
+    hundred:100, sau:100, so:100, hazaar:1000, hajar:1000, thousand:1000,
+    "सौ":100, "हजार":1000, "हज़ार":1000,
+    "सत्तर":70, "अस्सी":80, "नब्बे":90
+  };
+  let total=0, current=0, found=false;
+  for (const w of words) {
+    const v=map[w]; if (v == null) continue; found=true;
+    if (v===100) current=(current||1)*100;
+    else if (v===1000) { total+=(current||1)*1000; current=0; }
+    else current+=v;
+  }
+  return found ? total+current : null;
+}
+
+function findAmount(text) {
+  const s=normalise(text);
+  // First choice: any numeric amount in an earnings/expense utterance, even without a currency word.
+  const nums=s.match(/(?:₹\s*)?\d+(?:\s*\d{3})*(?:\.\d+)?/g) || [];
+  if (nums.length) {
+    // Prefer a number next to currency, then the first numeric amount in the utterance.
+    const currencyMatch=s.match(/(?:₹|rs\.?|inr|rupees?|रुपये?|रुपया|रु)\s*(\d+(?:\s*\d{3})*(?:\.\d+)?|[०-९]+)/i)
+      || s.match(/(\d+(?:\s*\d{3})*(?:\.\d+)?)\s*(?:rs\.?|inr|rupees?|रुपये?|रुपया|रु)/i);
+    const raw=currencyMatch ? currencyMatch[1] : nums[0].replace(/^₹\s*/, "");
+    const amount=Number(raw.replace(/\s/g,""));
+    if (Number.isFinite(amount)) return amount;
+  }
+  // Word-number amounts: “छह सौ कमाए”, “chhe sau kamaye”, “earned six hundred”.
+  const words=s.match(/[a-z]+|[\u0900-\u097f]+/g) || [];
+  const verbWords=["earned","earn","earning","owned","own","made","received","got","income","payout","kamaye","kamaya","kamai","kamayein","कमाए","कमाया","कमाई","कमाएंगे","कमाएगी","कमाएगा","मिले","मिला"];
+  const verbIndex=words.findIndex(w=>verbWords.includes(w));
+  if (verbIndex>=0) {
+    for (let n=3;n>=1;n--) {
+      const after=numberWords(words.slice(verbIndex+1,verbIndex+1+n).join(" "));
+      if (after!=null) return after;
+      const before=numberWords(words.slice(Math.max(0,verbIndex-n),verbIndex).join(" "));
+      if (before!=null) return before;
+    }
+  }
+  return null;
+}
+
+function detectPlatform(text, fallback) {
+  const s=normalise(text);
+  if (/\b(?:zomato|tomato|tamato|tamatar|tomatto|zomatto)\b|टमाटर|टमाटो|टोमाटो|जोमैटो|जोमाटो|जोमेटो|ज़ोमैटो|ज़ोमैटो/u.test(s)) return "Zomato";
+  if (/\b(?:rapido|rapiddo)\b|रैपिडो|रैपीडो/u.test(s)) return "Rapido";
+  if (/\bswiggy\b|स्विगी/u.test(s)) return "Swiggy";
+  if (/\bblinkit\b|ब्लिंकिट/u.test(s)) return "Blinkit";
+  if (/\bzepto\b|ज़ेप्टो|जेप्टो/u.test(s)) return "Zepto";
+  if (/\b(?:uber|उबर)\b/u.test(s)) return "Uber";
+  if (/\b(?:ola|ओला)\b/u.test(s)) return "Ola";
+  if (/\bporter\b|पोर्टर/u.test(s)) return "Porter";
+  return PLATFORMS.find(x=>s.includes(x.toLowerCase())) || fallback;
+}
+
+function detectWorker(text, fallback) {
+  const s=normalise(text);
+  if (/bike.?taxi|rapido|रैपिडो|राइड|rides?|ride|सवारी/.test(s)) return "bike_taxi";
+  if (/parcel|courier|amazon flex|shadowfax|delhivery|ekart|xpressbees|पार्सल|कूरियर/.test(s)) return "courier";
+  if (/uber|ola|ride.?hail|cab|taxi|ट्रिप/.test(s)) return "driver";
+  if (/delivery|deliveries|orders?|डिलीवरी|ऑर्डर/.test(s)) return "delivery";
+  return fallback;
+}
+
+function detectCategory(text) {
+  const s=normalise(text);
+  if (/fuel|petrol|diesel|पेट्रोल|डीजल|ईंधन/.test(s)) return "Fuel";
+  if (/food|lunch|dinner|breakfast|खाना|भोजन/.test(s)) return "Food";
+  if (/repair|service|puncture|tyre|tire|maintenance|मरम्मत|सर्विस/.test(s)) return "Vehicle maintenance";
+  if (/recharge|mobile|internet|रिचार्ज|मोबाइल/.test(s)) return "Mobile recharge";
+  if (/parking|toll|पार्किंग|टोल/.test(s)) return "Parking / toll";
+  return "Other";
+}
+
+function parseCommand(original, defaults) {
+  const text=normalise(original);
+  if (!text) return { error:"Please enter a work update first." };
+  const drafts=[];
+  const expense=/spent|paid|expense|cost|bought|kharch|kharcha|खर्च|भरा|दिए|खरीदा/i.test(text);
+  const income=/earned|earn|earning|owned|own|made|income|payout|received|got|kamaye|kamaya|kamai|kamayein|कमाए|कमाया|कमाई|कमाएंगे|कमाएगी|कमाएगा|मिले|मिला/i.test(text);
+
+  if (expense) {
+    const amount=findAmount(text);
+    if (!(amount>0)) return {error:"I found an expense, but not its amount. Please include the amount."};
+    const platform=detectPlatform(text,defaults.platform);
+    const worker=detectWorker(text,defaults.worker);
+    const category=detectCategory(text);
+    drafts.push({kind:"expense",title:`${category} expense`,amount,category,platform,worker,detail:original});
+  }
+  if (income) {
+    const amount=findAmount(text);
+    if (!(amount>0)) return {error:"I found earnings, but not the amount. Please say or type the amount, for example ₹600."};
+    const platform=detectPlatform(text,defaults.platform);
+    const worker=detectWorker(text,defaults.worker);
+    drafts.push({kind:"income",title:"Recorded earnings",amount,platform,worker,detail:original});
+  }
+
+  // Recognise multiple platform/job clauses in one utterance. Each platform gets its own count and worker type.
+  const aliases=[
+    {name:"Zomato",re:/\b(?:zomato|tomato|tamato|tamatar|tomatto|zomatto)\b|टमाटर|टमाटो|टोमाटो|जोमैटो|जोमाटो|जोमेटो|ज़ोमैटो|ज़ोमैटो/giu},
+    {name:"Rapido",re:/\b(?:rapido|rapiddo)\b|रैपिडो|रैपीडो/giu},
+    {name:"Swiggy",re:/\bswiggy\b|स्विगी/giu},
+    {name:"Blinkit",re:/\bblinkit\b|ब्लिंकिट/giu},
+    {name:"Zepto",re:/\bzepto\b|ज़ेप्टो|जेप्टो/giu},
+    {name:"Uber",re:/\buber\b|उबर/giu},
+    {name:"Ola",re:/\bola\b|ओला/giu},
+    {name:"Porter",re:/\bporter\b|पोर्टर/giu}
+  ];
+  // Split coordinated updates first so counts stay attached to the platform in their own clause.
+  const parts=text.split(/\s+(?:and|&|aur|और|फिर)\s+/i).filter(Boolean);
+  const clauses=[];
+  let previousPlatform=defaults.platform;
+  for (const part of parts) {
+    const found=detectPlatform(part, previousPlatform);
+    if (found && PLATFORMS.includes(found)) previousPlatform=found;
+    clauses.push({platform:found || defaults.platform,text:part});
+  }
+
+  const jobWord=/deliveries|delivery|orders?|rides?|trips?|parcels?|jobs?|डिलीवरी|ऑर्डर|राइड|पार्सल|सवारी|राइड्स/;
+  const countPattern=/(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|एक|दो|तीन|चार|पाँच|पांच|छह|सात|आठ|नौ|दस|ग्यारह|बारह|ek|do|teen|char|chaar|paanch|cheh|chhe|saat|aath|nau|das|gyarah|barah)/i;
+  let addedJob=false;
+  for (const clause of clauses) {
+    const clauseText = clause.text;
+    if (!jobWord.test(clauseText)) continue;
+    const match=clauseText.match(/(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|एक|दो|तीन|चार|पाँच|पांच|छह|सात|आठ|नौ|दस|ग्यारह|बारह|ek|do|teen|char|chaar|paanch|cheh|chhe|saat|aath|nau|das|gyarah|barah)\s+(?:completed\s+)?(?:rides?|deliveries|orders?|trips?|parcels?|jobs?|डिलीवरी|ऑर्डर|राइड्स?|राइड|पार्सल|सवारी)/i)
+      || clauseText.match(/(?:completed|complete|finished|did|किए|की|किया|करी)\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|एक|दो|तीन|चार|पाँच|पांच|छह|सात|आठ|नौ|दस|ग्यारह|बारह|ek|do|teen|char|chaar|paanch|cheh|chhe|saat|aath|nau|das|gyarah|barah)/i)
+      || clauseText.match(/(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|एक|दो|तीन|चार|पाँच|पांच|छह|सात|आठ|नौ|दस|ग्यारह|बारह|ek|do|teen|char|chaar|paanch|cheh|chhe|saat|aath|nau|das|gyarah|barah)\s*(?:rides?|deliveries|orders?|trips?|parcels?|jobs?|डिलीवरी|ऑर्डर|राइड्स?|राइड|पार्सल|सवारी)/i);
+    let count = match ? numberWords(match[1]) : null;
+    if (!(count > 0)) {
+      const unitMatch = clauseText.match(/rides?|deliveries|orders?|trips?|parcels?|jobs?|डिलीवरी|ऑर्डर|राइड्स?|राइड|पार्सल|सवारी/i);
+      if (unitMatch) {
+        const beforeUnit = clauseText.slice(0, unitMatch.index).trim().split(/\s+/);
+        for (let n = Math.min(4, beforeUnit.length); n >= 1; n--) {
+          const candidate = numberWords(beforeUnit.slice(-n).join(" "));
+          if (candidate != null) { count = candidate; break; }
+        }
+      }
+    }
+    if (!(count > 0)) continue;
+    if (!(count>0)) continue;
+    const localWorker=detectWorker(clause.text, clause.platform==="Rapido" ? "bike_taxi" : defaults.worker);
+    const unit=WORKERS.find(w=>w.value===localWorker)?.unit || "jobs";
+    drafts.push({kind:"job",title:`Completed ${unit}`,count,unit,platform:clause.platform,worker:localWorker,detail:original});
+    addedJob=true;
+  }
+  if (!addedJob && jobWord.test(text) && !income && !expense) {
+    const m=text.match(new RegExp(`${countPattern.source}\\s+(?:rides?|deliveries|orders?|trips?|parcels?|jobs?|डिलीवरी|ऑर्डर|राइड्स?|राइड|पार्सल|सवारी)`,"i"));
+    if (m) {
+      const count=numberWords(m[1]), worker=detectWorker(text,defaults.worker), unit=WORKERS.find(w=>w.value===worker)?.unit||"jobs";
+      if (count>0) drafts.push({kind:"job",title:`Completed ${unit}`,count,unit,platform:detectPlatform(text,defaults.platform),worker,detail:original});
+    }
+  }
+
+  const waiting=/wait|waiting|waited|intezar|intazaar|रुका|रुकी|रुके|इंतजार|वेटिंग|minutes?|mins?|मिनट/i.test(text);
+  if (waiting) {
+    const m=text.match(/(\d+|one|two|three|four|five|ten|fifteen|twenty|एक|दो|तीन|चार|पाँच|पांच|छह|सात|आठ|नौ|दस|पंद्रह|बीस|ek|do|teen|char|chaar|paanch|pandrah|bees)\s*(?:minutes?|mins?|मिनट|मिनिट)/i);
+    const minutes=m ? numberWords(m[1]) : null;
+    if (minutes>0) drafts.push({kind:"waiting",title:"Waiting time recorded",minutes,platform:detectPlatform(text,defaults.platform),worker:detectWorker(text,defaults.worker),detail:original});
+  }
+  if (/problem|issue|complaint|incident|समस्या|शिकायत|गलत पता/i.test(text)) drafts.push({kind:"incident",title:"Work incident recorded",platform:detectPlatform(text,defaults.platform),worker:detectWorker(text,defaults.worker),detail:original});
+  if (!drafts.length) return {error:"I couldn't identify that update. Try earnings, expenses, completed rides or deliveries, waiting time, or an incident."};
+  return {drafts};
+}
+
+function isToday(value) {
+  const date = new Date(value);
+  const now = new Date();
+  return date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+}
+
+function csvCell(value) {
+  const text = String(value ?? "");
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+function downloadCsv(records) {
+  const columns = ["Date", "Type", "Title", "Amount", "Count", "Unit", "Minutes", "Platform", "Worker", "Category", "Notes"];
+  const rows = records.map(item => [
+    item.createdAt || "", item.kind || "", item.title || "",
+    item.amount ?? "", item.count ?? "", item.unit || "",
+    item.minutes ?? "", item.platform || "", item.worker || "",
+    item.category || "", item.detail || ""
+  ]);
+  const csv = [columns, ...rows].map(row => row.map(csvCell).join(",")).join("\r\n");
+  const blob = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `riderledger-records-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+function App() {
+  const [entries, setEntries] = useState(readEntries);
+  const [command, setCommand] = useState("");
+  const [pending, setPending] = useState([]);
+  const [message, setMessage] = useState("Your workday assistant is ready.");
+  const [language, setLanguage] = useState("en-IN");
+  const [worker, setWorker] = useState("delivery");
+  const [platform, setPlatform] = useState("Swiggy");
+  const [listening, setListening] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [form, setForm] = useState({});
+  const [incidentText, setIncidentText] = useState("");
+  const [incidentType, setIncidentType] = useState("Payment or payout issue");
+  const recognition = useRef(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(entries));
+    } catch (error) {
+      console.error("Could not save records:", error);
+      setMessage("Browser storage is unavailable.");
+    }
+  }, [entries]);
+
+  const totals = useMemo(() => ({
+    income: entries
+      .filter(item => item.kind === "income")
+      .reduce((sum, item) => sum + Number(item.amount || 0), 0),
+
+    expense: entries
+      .filter(item => item.kind === "expense")
+      .reduce((sum, item) => sum + Number(item.amount || 0), 0),
+
+    jobs: entries
+      .filter(item => item.kind === "job")
+      .reduce((sum, item) => sum + Number(item.count || 0), 0),
+
+    waiting: entries
+      .filter(item => item.kind === "waiting")
+      .reduce((sum, item) => sum + Number(item.minutes || 0), 0)
+  }), [entries]);
+
+  const todayEntries = useMemo(
+    () => entries.filter(item => isToday(item.createdAt)),
+    [entries]
+  );
+
+  const todayMetrics = useMemo(() => {
+    const income = todayEntries.filter(item => item.kind === "income")
+      .reduce((sum, item) => sum + Number(item.amount || 0), 0);
+    const expenses = todayEntries.filter(item => item.kind === "expense")
+      .reduce((sum, item) => sum + Number(item.amount || 0), 0);
+    const jobs = todayEntries.filter(item => item.kind === "job")
+      .reduce((sum, item) => sum + Number(item.count || 0), 0);
+    const waiting = todayEntries.filter(item => item.kind === "waiting")
+      .reduce((sum, item) => sum + Number(item.minutes || 0), 0);
+    const net = income - expenses;
+    return {
+      income, expenses, jobs, waiting, net,
+      averagePerJob: jobs > 0 ? income / jobs : 0,
+      expenseShare: income > 0 ? (expenses / income) * 100 : 0
+    };
+  }, [todayEntries]);
+
+  const platformComparison = useMemo(() => {
+    const grouped = {};
+    todayEntries.filter(item => item.kind === "income").forEach(item => {
+      const name = item.platform || "Other / Independent";
+      grouped[name] = (grouped[name] || 0) + Number(item.amount || 0);
+    });
+    return Object.entries(grouped).sort((a, b) => b[1] - a[1]);
+  }, [todayEntries]);
+
+  // Keep the preview and copied text identical to the dashboard's
+  // Workday summary (which is based on all saved records in this browser).
+  const endOfDayText = useMemo(() => {
+    return [
+      "RiderLedger — Workday summary",
+      new Date().toLocaleDateString("en-IN", { dateStyle: "long" }),
+      `Recorded income: ${cash(totals.income)}`,
+      `Recorded expenses: ${cash(totals.expense)}`,
+      `Estimated net: ${cash(totals.income - totals.expense)}`,
+      `Completed work: ${totals.jobs}`,
+      `Waiting time: ${totals.waiting} min`,
+      "",
+      "Net is an estimate based on records entered here. Platform names are labels only; live platform integrations are not connected.",
+      "Records are saved in this browser."
+    ].join("\n");
+  }, [totals]);
+
+  async function copyEndOfDaySummary() {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(endOfDayText);
+        setMessage("Workday summary copied.");
+        return;
+      }
+    } catch (error) {
+      // Continue to the compatibility fallback below.
+    }
+
+    // Clipboard API can be unavailable or blocked outside secure contexts.
+    // This fallback supports browsers that still allow document.execCommand.
+    try {
+      const textarea = document.createElement("textarea");
+      textarea.value = endOfDayText;
+      textarea.setAttribute("readonly", "");
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      textarea.style.pointerEvents = "none";
+      document.body.appendChild(textarea);
+      textarea.select();
+      textarea.setSelectionRange(0, textarea.value.length);
+      const copied = document.execCommand("copy");
+      document.body.removeChild(textarea);
+      setMessage(copied ? "Workday summary copied." : "Copy is blocked by this browser. Select the summary text to copy it.");
+    } catch (error) {
+      setMessage("Copy is blocked by this browser. Select the summary text to copy it.");
+    }
+  }
+
+  function saveIncidentReport() {
+    const description = incidentText.trim();
+    if (!description) {
+      setMessage("Add a short description before saving the issue.");
+      return;
+    }
+    const report = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      kind: "incident",
+      title: incidentType,
+      platform,
+      worker,
+      detail: description,
+      createdAt: new Date().toISOString(),
+      status: "Draft — not submitted to platform"
+    };
+    setEntries(current => [report, ...current]);
+    setIncidentText("");
+    setMessage("Issue saved in your RiderLedger records. It has not been sent to the platform.");
+  }
+
+  function analyse(value) {
+    const result = parseCommand(value, { worker, platform });
+
+    if (result.error) {
+      setPending([]);
+      setMessage(result.error);
+      return;
+    }
+
+    setPending(result.drafts);
+    setMessage("Review your records before saving.");
+  }
+
+  function confirmRecords() {
+    const now = new Date().toISOString();
+
+    const newEntries = pending.map(item => ({
+      ...item,
+      id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      createdAt: now
+    }));
+
+    setEntries(current => [...newEntries, ...current]);
+    setPending([]);
+    setCommand("");
+    setMessage(`${newEntries.length} record(s) saved successfully.`);
+  }
+
+  function listen() {
+    const SpeechRecognition =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      setMessage("Voice recognition is not supported here. Please type your update.");
+      return;
+    }
+
+    if (listening) {
+      recognition.current?.stop();
+      return;
+    }
+
+    const recogniser = new SpeechRecognition();
+
+    recogniser.lang = language === "hinglish" ? "en-IN" : language;
+    recogniser.interimResults = false;
+    // Ask the browser for alternatives; use its highest-confidence transcript.
+    recogniser.maxAlternatives = 3;
+
+    recognition.current = recogniser;
+
+    recogniser.onstart = () => {
+      setListening(true);
+      setPending([]);
+      setMessage("Listening... Speak only when safely parked.");
+    };
+
+    recogniser.onresult = event => {
+      const transcript = event.results[0][0].transcript;
+      setCommand(transcript);
+      analyse(transcript);
+    };
+
+    recogniser.onerror = event => {
+      setListening(false);
+      setMessage(`Voice input error: ${event.error}. You can type instead.`);
+    };
+
+    recogniser.onend = () => {
+      setListening(false);
+    };
+
+    try {
+      recogniser.start();
+    } catch (error) {
+      setListening(false);
+      setMessage("Could not start voice recognition. Please try again.");
+    }
+  }
+
+  function startEdit(entry) {
+    setEditing(entry.id);
+    setForm({
+      title: entry.title || "",
+      amount: entry.amount ?? "",
+      count: entry.count ?? "",
+      minutes: entry.minutes ?? "",
+      category: entry.category || "Other",
+      platform: entry.platform || "Other / Independent",
+      detail: entry.detail || ""
+    });
+  }
+
+  function saveEdit() {
+    setEntries(current => current.map(entry => {
+      if (entry.id !== editing) return entry;
+
+      return {
+        ...entry,
+        ...form,
+        amount: form.amount === "" ? undefined : Number(form.amount),
+        count: form.count === "" ? undefined : Number(form.count),
+        minutes: form.minutes === "" ? undefined : Number(form.minutes)
+      };
+    }));
+
+    setEditing(null);
+    setMessage("Record updated successfully.");
+  }
+
+  function deleteEntry(id) {
+    if (window.confirm("Delete this record?")) {
+      setEntries(current => current.filter(item => item.id !== id));
+      setMessage("Record deleted.");
+    }
+  }
+
+  function recordLabel(item) {
+    return {
+      income: "Income",
+      expense: "Expense",
+      job: "Completed work",
+      waiting: "Waiting time",
+      incident: "Incident"
+    }[item.kind] || "Record";
+  }
+
+  function recordValue(item) {
+    if (item.kind === "income") return `+${cash(item.amount)}`;
+    if (item.kind === "expense") return `−${cash(item.amount)}`;
+    if (item.kind === "job") return `${item.count} ${item.unit}`;
+    if (item.kind === "waiting") return `${item.minutes} minutes`;
+    return "Saved";
+  }
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-mark">R</div>
+          <div>
+            <strong>RiderLedger</strong>
+            <span>YOUR WORKDAY, ORGANISED</span>
+          </div>
+        </div>
+
+        <div className="nav-label">WORKSPACE</div>
+
+        <nav>
+          <a href="#overview" className="nav-link active">▦ <span>Overview</span></a>
+          <a href="#voice" className="nav-link">◉ <span>Voice assistant</span></a>
+          <a href="#activity" className="nav-link">↗ <span>Work records</span></a>
+          <a href="#summary" className="nav-link">▤ <span>Daily summary</span></a>
+          <a href="#insights" className="nav-link">◫ <span>Insights & exports</span></a>
+        </nav>
+
+        <div className="sidebar-bottom">
+          <div className="profile-avatar">R</div>
+          <div>
+            <strong>Worker account</strong>
+            <span>Local demo profile</span>
+          </div>
+        </div>
+      </aside>
+
+      <main className="main-content">
+        <header className="topbar">
+          <div>
+            <span className="eyebrow">YOUR PERSONAL WORKSPACE</span>
+            <h1>Good day.</h1>
+            <p>Your workday, organised in one place.</p>
+          </div>
+          <div className="demo-tag"><span /> Prototype · Local records</div>
+        </header>
+
+        <section className="welcome-card">
+          <div>
+            <span className="welcome-label">YOUR WORKDAY. YOUR RECORDS. YOUR VOICE.</span>
+            <h2>Your workday,<br />in your words.</h2>
+            <p>
+              Keep a simple record of earnings, expenses, completed work
+              and waiting time across your gig-work day.
+            </p>
+            <a href="#voice" className="welcome-button">
+              Try voice assistant <span>→</span>
+            </a>
+          </div>
+
+          <div className="welcome-art">
+            <div className="sound-ring ring-one" />
+            <div className="sound-ring ring-two" />
+            <div className="mic-icon">🎙</div>
+          </div>
+        </section>
+
+        <section className="stats-grid" id="overview">
+          <div className="stat-card">
+            <span className="stat-title">RECORDED EARNINGS</span>
+            <strong>{cash(totals.income)}</strong>
+            <span className="stat-foot">Income entries saved</span>
+          </div>
+
+          <div className="stat-card">
+            <span className="stat-title">RECORDED EXPENSES</span>
+            <strong>{cash(totals.expense)}</strong>
+            <span className="stat-foot">Expense entries saved</span>
+          </div>
+
+          <div className="stat-card highlight-stat">
+            <span className="stat-title">ESTIMATED NET</span>
+            <strong>{cash(totals.income - totals.expense)}</strong>
+            <span className="stat-foot">Recorded income minus expenses</span>
+          </div>
+        </section>
+
+        <section className="stats-grid secondary-stats">
+          <div className="stat-card">
+            <span className="stat-title">COMPLETED WORK</span>
+            <strong>{totals.jobs}</strong>
+            <span className="stat-foot">Deliveries, rides, parcels or jobs</span>
+          </div>
+
+          <div className="stat-card">
+            <span className="stat-title">WAITING TIME</span>
+            <strong>{totals.waiting} min</strong>
+            <span className="stat-foot">Total waiting time recorded</span>
+          </div>
+
+          <div className="stat-card">
+            <span className="stat-title">WORK RECORDS</span>
+            <strong>{entries.length}</strong>
+            <span className="stat-foot">Saved in this browser</span>
+          </div>
+        </section>
+
+
+        <section className="feature-grid" id="insights" aria-label="Daily intelligence">
+          <div className="panel feature-panel">
+            <div className="panel-heading">
+              <div>
+                <span className="eyebrow">TODAY'S PERFORMANCE</span>
+                <h3>Daily intelligence</h3>
+              </div>
+              <span className="date-label">TODAY</span>
+            </div>
+            <div className="insight-metrics">
+              <div><span>Net recorded</span><strong>{cash(todayMetrics.net)}</strong></div>
+              <div><span>Average earnings / job</span><strong>{todayMetrics.jobs ? cash(todayMetrics.averagePerJob) : "—"}</strong></div>
+              <div><span>Expenses as % of earnings</span><strong>{todayMetrics.income ? `${todayMetrics.expenseShare.toFixed(1)}%` : "—"}</strong></div>
+            </div>
+            <p className="feature-note">
+              Insights are calculated from today's entries only. Averages are estimates, not guaranteed take-home pay.
+            </p>
+          </div>
+
+          <div className="panel feature-panel">
+            <div className="panel-heading">
+              <div>
+                <span className="eyebrow">PLATFORM BREAKDOWN</span>
+                <h3>Payout comparison</h3>
+              </div>
+              <span className="date-label">TODAY</span>
+            </div>
+            {platformComparison.length ? (
+              <div className="platform-breakdown">
+                {platformComparison.map(([name, amount]) => {
+                  const maximum = Math.max(...platformComparison.map(([, value]) => value), 1);
+                  return (
+                    <div className="platform-row" key={name}>
+                      <div className="platform-row-label"><span>{name}</span><strong>{cash(amount)}</strong></div>
+                      <div className="bar-track"><div className="bar-fill" style={{ width: `${(amount / maximum) * 100}%` }} /></div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="empty-state">Save income against different platform labels to compare them here.</p>
+            )}
+            <p className="feature-note">This compares earnings you manually record. It does not fetch or verify platform payouts.</p>
+          </div>
+        </section>
+
+        <section className="feature-grid">
+          <div className="panel feature-panel">
+            <div className="panel-heading">
+              <div>
+                <span className="eyebrow">END-OF-DAY REPORT</span>
+                <h3>Your daily wrap-up</h3>
+              </div>
+              <span className="date-label">{todayEntries.length} TODAY</span>
+            </div>
+            <pre className="summary-preview">{endOfDayText}</pre>
+            <div className="review-actions">
+              <button type="button" className="confirm-button" onClick={copyEndOfDaySummary}>Copy summary</button>
+              <button type="button" className="cancel-button" onClick={() => downloadCsv(todayEntries)}>Export today's CSV</button>
+            </div>
+          </div>
+
+          <div className="panel feature-panel">
+            <div className="panel-heading">
+              <div>
+                <span className="eyebrow">WORKER SUPPORT</span>
+                <h3>Issue & grievance log</h3>
+              </div>
+              <span className="live-tag">PRIVATE DRAFT</span>
+            </div>
+            <p className="panel-description">Document a payment, safety, customer, order or app issue so you have a record to refer to when contacting the platform.</p>
+            <label className="field-label" htmlFor="incident-type">Issue type</label>
+            <select id="incident-type" className="language-select" value={incidentType} onChange={event => setIncidentType(event.target.value)}>
+              <option>Payment or payout issue</option>
+              <option>Customer or delivery issue</option>
+              <option>App or technical issue</option>
+              <option>Safety concern</option>
+              <option>Account or access issue</option>
+              <option>Other work issue</option>
+            </select>
+            <label className="field-label" htmlFor="incident-description">What happened?</label>
+            <textarea id="incident-description" className="incident-input" value={incidentText} onChange={event => setIncidentText(event.target.value)} placeholder="Add date, order reference if appropriate, what happened and what follow-up you need." rows="4" />
+            <button type="button" className="confirm-button" onClick={saveIncidentReport}>Save issue record</button>
+            <p className="feature-note">This creates a private local note only. RiderLedger does not contact a platform or submit a grievance.</p>
+          </div>
+        </section>
+
+        <section className="panel export-panel">
+          <div>
+            <span className="eyebrow">YOUR DATA, YOUR CONTROL</span>
+            <h3>Export your records</h3>
+            <p className="panel-description">Download your saved entries as a spreadsheet-friendly CSV file for your own review.</p>
+          </div>
+          <button type="button" className="confirm-button" onClick={() => downloadCsv(entries)}>Download all records (CSV)</button>
+        </section>
+
+        <section className="content-grid">
+          <div className="panel voice-panel" id="voice">
+            <div className="panel-heading">
+              <div>
+                <span className="eyebrow">VOICE-FIRST WORKSPACE</span>
+                <h3>Talk to RiderLedger</h3>
+              </div>
+              <span className="live-tag">VOICE</span>
+            </div>
+
+            <p className="panel-description">
+              Choose your work type and platform. Speak or type a natural
+              update, then review it before saving.
+            </p>
+
+            <label className="field-label" htmlFor="worker">Your kind of work</label>
+            <select
+              id="worker"
+              className="language-select"
+              value={worker}
+              onChange={event => setWorker(event.target.value)}
+            >
+              {WORKERS.map(item => (
+                <option key={item.value} value={item.value}>{item.label}</option>
+              ))}
+            </select>
+
+            <label className="field-label" htmlFor="platform">Platform</label>
+            <select
+              id="platform"
+              className="language-select"
+              value={platform}
+              onChange={event => setPlatform(event.target.value)}
+            >
+              {PLATFORMS.map(item => (
+                <option key={item}>{item}</option>
+              ))}
+            </select>
+
+            <label className="field-label" htmlFor="language">Language</label>
+            <select
+              id="language"
+              className="language-select"
+              value={language}
+              onChange={event => setLanguage(event.target.value)}
+            >
+              <option value="en-IN">English</option>
+              <option value="hi-IN">Hindi</option>
+              <option value="hinglish">Hinglish (mixed Hindi + English)</option>
+            </select>
+
+            <button
+              className={`mic-button ${listening ? "is-listening" : ""}`}
+              type="button"
+              onClick={listen}
+            >
+              <span>🎙</span>
+              {listening ? "Stop listening" : "Tap to speak"}
+            </button>
+
+            <div className="voice-status" role="status" aria-live="polite">
+              {message}
+            </div>
+
+            <div className="or-divider">
+              <span>OR TYPE YOUR COMMAND</span>
+            </div>
+
+            <form
+              className="command-form"
+              onSubmit={event => {
+                event.preventDefault();
+                analyse(command);
+              }}
+            >
+              <input
+                value={command}
+                onChange={event => setCommand(event.target.value)}
+                placeholder="e.g. Petrol ke liye 150 rupaye kharch kiye"
+                aria-label="Type a work update"
+              />
+              <button type="submit">Review</button>
+            </form>
+
+            <div className="examples">
+              <span>TRY THESE</span>
+              <p>I earned 800 rupees today.</p>
+              <p>आज मैंने 800 रुपये कमाए।</p>
+              <p>Petrol ke liye 150 rupaye kharch kiye.</p>
+              <p>I completed 3 rides and earned 700 rupees.</p>
+              <p>मैंने बीस मिनट wait किया।</p>
+            </div>
+          </div>
+
+          <div className="panel summary-panel" id="summary">
+            <div className="panel-heading">
+              <div>
+                <span className="eyebrow">AT A GLANCE</span>
+                <h3>Workday summary</h3>
+              </div>
+              <span className="date-label">ALL SAVED</span>
+            </div>
+
+            <div className="summary-row">
+              <span>Recorded income</span>
+              <strong>{cash(totals.income)}</strong>
+            </div>
+
+            <div className="summary-row">
+              <span>Recorded expenses</span>
+              <strong>{cash(totals.expense)}</strong>
+            </div>
+
+            <div className="summary-row total-row">
+              <span>Estimated net</span>
+              <strong>{cash(totals.income - totals.expense)}</strong>
+            </div>
+
+            <div className="summary-row">
+              <span>Completed work</span>
+              <strong>{totals.jobs}</strong>
+            </div>
+
+            <div className="summary-row">
+              <span>Waiting time</span>
+              <strong>{totals.waiting} min</strong>
+            </div>
+
+            <div className="summary-note">
+              Net is an estimate based on records entered here. Platform names
+              are labels only; live platform integrations are not connected.
+              Records are saved in this browser.
+            </div>
+          </div>
+        </section>
+
+        {pending.length > 0 && (
+          <section className="panel review-panel">
+            <div className="panel-heading">
+              <div>
+                <span className="eyebrow">CHECK BEFORE SAVING</span>
+                <h3>Review your records</h3>
+              </div>
+              <span className="live-tag">NOT SAVED YET</span>
+            </div>
+
+            {pending.map((item, index) => (
+              <div className="review-record" key={index}>
+                <span className="review-type">
+                  {recordLabel(item)} · {item.platform}
+                </span>
+
+                <strong>{item.title}</strong>
+
+                <div className="review-value">
+                  {item.amount !== undefined && cash(item.amount)}
+                  {item.count !== undefined && `${item.count} ${item.unit}`}
+                  {item.minutes !== undefined && `${item.minutes} minutes`}
+                </div>
+
+                {item.category && (
+                  <div className="review-detail">
+                    Category: {item.category}
+                  </div>
+                )}
+
+                <div className="review-detail">
+                  Original input: {item.detail}
+                </div>
+              </div>
+            ))}
+
+            <div className="review-actions">
+              <button
+                className="confirm-button"
+                type="button"
+                onClick={confirmRecords}
+              >
+                Confirm and save
+              </button>
+
+              <button
+                className="cancel-button"
+                type="button"
+                onClick={() => {
+                  setPending([]);
+                  setMessage("Cancelled. Nothing was saved.");
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </section>
+        )}
+
+        <section className="panel activity-panel" id="activity">
+          <div className="panel-heading">
+            <div>
+              <span className="eyebrow">YOUR PERSONAL RECORD</span>
+              <h3>Recent activity</h3>
+            </div>
+            <span className="date-label">{entries.length} RECORDS</span>
+          </div>
+
+          <div className="activity-list">
+            {entries.length === 0 ? (
+              <p className="empty-state">
+                No records yet. Add your first update.
+              </p>
+            ) : (
+              entries.map(item => (
+                <div className="activity-item" key={item.id}>
+                  <div className={`activity-icon ${item.kind}`}>
+                    {item.kind === "income" ? "↗" :
+                      item.kind === "expense" ? "↘" :
+                      item.kind === "job" ? "✓" :
+                      item.kind === "waiting" ? "◷" : "!"}
+                  </div>
+
+                  <div className="activity-description">
+                    <strong>{item.title}</strong>
+                    <span>{item.detail}</span>
+                    <span className="record-kind">
+                      {recordLabel(item)} · {item.platform || "Independent"}
+                      {item.sample ? " · Sample" : ""}
+                    </span>
+                    <span className="record-time">
+                      {new Date(item.createdAt).toLocaleString("en-IN")}
+                    </span>
+                  </div>
+
+                  <strong className={`record-value ${item.kind}`}>
+                    {recordValue(item)}
+                  </strong>
+
+                  <div className="inline-actions">
+                    <button type="button" onClick={() => startEdit(item)}>
+                      Edit
+                    </button>
+                    <button type="button" onClick={() => deleteEntry(item.id)}>
+                      Delete
+                    </button>
+                  </div>
+
+                  {editing === item.id && (
+                    <div className="edit-form">
+                      <label>
+                        Title
+                        <input
+                          value={form.title}
+                          onChange={event =>
+                            setForm({ ...form, title: event.target.value })
+                          }
+                        />
+                      </label>
+
+                      {(item.kind === "income" || item.kind === "expense") && (
+                        <label>
+                          Amount (₹)
+                          <input
+                            type="number"
+                            min="0"
+                            value={form.amount}
+                            onChange={event =>
+                              setForm({ ...form, amount: event.target.value })
+                            }
+                          />
+                        </label>
+                      )}
+
+                      {item.kind === "job" && (
+                        <label>
+                          Completed count
+                          <input
+                            type="number"
+                            min="0"
+                            value={form.count}
+                            onChange={event =>
+                              setForm({ ...form, count: event.target.value })
+                            }
+                          />
+                        </label>
+                      )}
+
+                      {item.kind === "waiting" && (
+                        <label>
+                          Minutes
+                          <input
+                            type="number"
+                            min="0"
+                            value={form.minutes}
+                            onChange={event =>
+                              setForm({ ...form, minutes: event.target.value })
+                            }
+                          />
+                        </label>
+                      )}
+
+                      {item.kind === "expense" && (
+                        <label>
+                          Category
+                          <select
+                            value={form.category}
+                            onChange={event =>
+                              setForm({ ...form, category: event.target.value })
+                            }
+                          >
+                            {CATEGORIES.map(category => (
+                              <option key={category}>{category}</option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+
+                      <label>
+                        Platform
+                        <select
+                          value={form.platform}
+                          onChange={event =>
+                            setForm({ ...form, platform: event.target.value })
+                          }
+                        >
+                          {PLATFORMS.map(name => (
+                            <option key={name}>{name}</option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label>
+                        Notes
+                        <input
+                          value={form.detail}
+                          onChange={event =>
+                            setForm({ ...form, detail: event.target.value })
+                          }
+                        />
+                      </label>
+
+                      <div className="review-actions">
+                        <button
+                          type="button"
+                          className="confirm-button"
+                          onClick={saveEdit}
+                        >
+                          Save changes
+                        </button>
+
+                        <button
+                          type="button"
+                          className="cancel-button"
+                          onClick={() => setEditing(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="record-actions">
+            <button
+              type="button"
+              onClick={() => {
+                if (window.confirm("Restore sample records?")) {
+                  setEntries(SAMPLE_RECORDS);
+                }
+              }}
+            >
+              Restore sample data
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (window.confirm("Delete all saved records?")) {
+                  setEntries([]);
+                }
+              }}
+            >
+              Clear all records
+            </button>
+          </div>
+        </section>
+
+        <footer>
+          RiderLedger · Your workday, organised by your voice.
+          <br />
+          Prototype · Local browser storage · No live platform integrations.
+        </footer>
+      </main>
+    </div>
+  );
+}
+
+export default App;

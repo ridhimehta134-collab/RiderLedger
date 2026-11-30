@@ -1,16 +1,69 @@
-# React + Vite
+# RiderLedger
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+**Your workday, in your words.**
 
-Currently, two official plugins are available:
+RiderLedger is a voice-first workday and earnings tracker designed for India's multi-platform gig workers.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+It helps delivery partners, bike-taxi drivers, couriers and other independent workers record earnings, expenses, completed work and waiting time in one place.
 
-## React Compiler
+## Features
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+- Voice and typed workday updates
+- English and Hindi command handling
+- Earnings and expense tracking
+- Delivery, ride, trip and job records
+- Waiting-time tracking
+- Work-related incident logging
+- Daily workday summary
+- Platform-wise comparison of recorded earnings
+- Editable records and CSV export
 
-## Expanding the Oxlint configuration
+## Technology
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+- React
+- Vite
+- Browser Speech Recognition API
+- Browser localStorage
+- Docker and Docker Compose
+- Vercel deployment
+
+## Run locally with Docker
+
+### Prerequisites
+
+Install Docker Desktop with Docker Compose.
+
+### Clone the repository
+
+```bash
+git clone https://github.com/ridhimehta134-collab/RiderLedger.git
+cd RiderLedger
+```
+
+### Start the application
+
+```bash
+docker compose up --build
+```
+
+Once the container is running, open:
+
+http://localhost:8080
+
+## Live Demo
+
+https://rider-ledger-sigma.vercel.app
+
+## Important implementation notes
+
+- No external AI API key is required to run the current prototype.
+- Voice recognition depends on browser support and microphone permissions.
+- Typed input is available as a fallback.
+- Records are stored locally in the browser using localStorage.
+- The prototype does not currently connect to gig-platform accounts or automatically verify payouts.
+- Incident logging records information locally; it does not submit complaints to platforms.
+- Records are not synchronised across devices.
+
+## Project Purpose
+
+RiderLedger aims to make everyday work records easier to capture, review and understand for India's growing gig workforce.

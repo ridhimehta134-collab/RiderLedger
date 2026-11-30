@@ -329,93 +329,94 @@ const work =
     });
   }
 
-  // Completed work: first associate each count/unit with the platform in the
-  // same spoken phrase. This is more reliable than global nearest-word matching.
-  // Supports both orders:
-  // "Swiggy पर तीन डिलीवरी और Rapido पर दो राइड"
-  // "तीन डिलीवरी Swiggy के लिए और दो राइड Rapido के लिए"
+  // Completed work: parse each conjunction-separated phrase independently.
+  // This handles platform-before-work and work-before-platform in English/Hindi.
   const workUnitPattern = String.raw`(?:deliveries|delivery|deli|rides?|orders?|trips?|parcels?|jobs?|डिलीवरीज़|डिलीवरी|डिलिवरीज़|डिलिवरी|डिली|ऑर्डर्स|ऑर्डर|राइड्स|राइड|सवारी|पार्सल|काम)`;
   const countToken = String.raw`(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|ek|aik|do|dono|teen|char|chaar|paanch|panch|cheh|chhe|saat|aath|nau|das|gyarah|barah|एक|दो|तीन|चार|पाँच|पांच|छह|सात|आठ|नौ|दस|ग्यारह|बारह|तेरह|चौदह|पंद्रह|सोलह|सत्रह|अठारह|उन्नीस|बीस)`;
-  const workMatches = [];
   const countUnit = new RegExp(`(${countToken})\\s*(?:completed\\s+|complete\\s+)?(${workUnitPattern})`, 'giu');
-  let workMatch;
-  while ((workMatch = countUnit.exec(text)) !== null) {
-    const count = numberWords(workMatch[1]);
-    if (!(count > 0)) continue;
-    const unitWord = workMatch[2].toLowerCase();
-    const unit = /ride|राइड|सवारी/.test(unitWord) ? 'rides' :
-      /delivery|deli|डिली|डिलिवरी|ऑर्डर/.test(unitWord) ? 'deliveries' :
-      /trip/.test(unitWord) ? 'trips' :
-      /parcel|पार्सल/.test(unitWord) ? 'parcels' : 'jobs';
-    workMatches.push({ count, unit, index: workMatch.index, end: countUnit.lastIndex });
-  }
-
-  if (workMatches.length) {
-    const platformAliases = [
-      ['Zomato', /zomato|tomato|tamato|tamatar|टमाटर|टमाटो|टोमाटो|जोमैटो|जोमाटो/giu],
-      ['Swiggy', /swiggy|स्विगी|स्विग्गी/giu],
-      ['Rapido', /rapido|रैपिडो|रैपीडो/giu],
-      ['Blinkit', /blinkit|ब्लिंकिट/giu], ['Zepto', /zepto|ज़ेप्टो|जेप्टो/giu],
-      ['Amazon Flex', /amazon\s*flex|अमेज़न\s*फ्लेक्स/giu],
-      ['Shadowfax', /shadowfax|शैडोफैक्स/giu],
-      ['Delhivery', /delhivery|डेल्हिवरी/giu], ['Ekart', /ekart|ईकार्ट/giu],
-      ['XpressBees', /xpress\s*bees|xpressbees/giu],
-      ['Uber', /uber|उबर/giu], ['Ola', /ola|ओला/giu], ['Porter', /porter|पोर्टर/giu],
-      ['Urban Company', /urban\s*company|अर्बन\s*कंपनी/giu]
-    ];
-    const mentions = [];
-    for (const [name, regex] of platformAliases) {
-      let found;
-      while ((found = regex.exec(text)) !== null) {
-        mentions.push({ name, index: found.index, end: regex.lastIndex });
+  const platformAliases = [
+    ['Zomato', /zomato|tomato|tamato|tamatar|टमाटर|टमाटो|टोमाटो|जोमैटो|जोमाटो/giu],
+    ['Swiggy', /swiggy|स्विगी|स्विग्गी/giu],
+    ['Rapido', /rapido|रैपिडो|रैपीडो/giu],
+    ['Blinkit', /blinkit|ब्लिंकिट/giu], ['Zepto', /zepto|ज़ेप्टो|जेप्टो/giu],
+    ['Amazon Flex', /amazon\s*flex|अमेज़न\s*फ्लेक्स/giu],
+    ['Shadowfax', /shadowfax|शैडोफैक्स/giu],
+    ['Delhivery', /delhivery|डेल्हिवरी/giu], ['Ekart', /ekart|ईकार्ट/giu],
+    ['XpressBees', /xpress\s*bees|xpressbees/giu],
+    ['Uber', /uber|उबर/giu], ['Ola', /ola|ओला/giu], ['Porter', /porter|पोर्टर/giu],
+    ['Urban Company', /urban\s*company|अर्बन\s*कंपनी/giu]
+  ];
+  const findMentions = value => {
+    const found = [];
+    for (const [name, alias] of platformAliases) {
+      // Clone each regex so lastIndex never leaks between calls.
+      const regex = new RegExp(alias.source, alias.flags);
+      let match;
+      while ((match = regex.exec(value)) !== null) {
+        found.push({ name, index: match.index, end: regex.lastIndex });
+        if (!match[0].length) regex.lastIndex++;
       }
     }
-    mentions.sort((a, b) => a.index - b.index);
+    return found.sort((a, b) => a.index - b.index);
+  };
 
-    // Split only on common conjunctions, not on Hindi postpositions such as
-    // "के लिए". Each count/work phrase is assigned within its own segment.
-    const separators = [...text.matchAll(/\band\b|और|तथा/giu)];
-    const segmentFor = index => {
-      let start = 0;
-      let end = text.length;
-      for (const separator of separators) {
-        const at = separator.index;
-        if (at < index) start = at + separator[0].length;
-        else { end = at; break; }
+  const clauses = text.split(/\band\b|और|तथा/giu).map(part => part.trim()).filter(Boolean);
+  const allMentions = findMentions(text);
+  let parsedWorkCount = 0;
+
+  for (const clause of clauses) {
+    const clauseMentions = findMentions(clause);
+    const matches = [...clause.matchAll(countUnit)];
+    for (const match of matches) {
+      const count = numberWords(match[1]);
+      if (!(count > 0)) continue;
+      const unitWord = match[2].toLowerCase();
+      const unit = /ride|राइड|सवारी/.test(unitWord) ? 'rides' :
+        /delivery|deli|डिली|डिलिवरी|ऑर्डर/.test(unitWord) ? 'deliveries' :
+        /trip/.test(unitWord) ? 'trips' :
+        /parcel|पार्सल/.test(unitWord) ? 'parcels' : 'jobs';
+
+      // A clause with one platform is unambiguous. If the clause has none,
+      // use the only platform in the full command; never guess between several.
+      let selectedPlatform;
+      if (clauseMentions.length === 1) {
+        selectedPlatform = clauseMentions[0].name;
+      } else if (clauseMentions.length > 1) {
+        const workIndex = match.index;
+        selectedPlatform = [...clauseMentions].sort((a, b) => {
+          const da = Math.min(Math.abs(a.index - workIndex), Math.abs(a.end - workIndex));
+          const db = Math.min(Math.abs(b.index - workIndex), Math.abs(b.end - workIndex));
+          return da - db;
+        })[0].name;
+      } else if (allMentions.length === 1) {
+        selectedPlatform = allMentions[0].name;
+      } else if (allMentions.length === 0) {
+        selectedPlatform = platform;
+      } else {
+        selectedPlatform = null;
       }
-      return { start, end };
-    };
 
-    for (const item of workMatches) {
-      const segment = segmentFor(item.index);
-      const localMentions = mentions.filter(mention =>
-        mention.index >= segment.start && mention.index < segment.end
-      );
-      const candidateMentions = localMentions.length ? localMentions : mentions;
-      const selectedMention = candidateMentions
-        .map(mention => ({
-          ...mention,
-          distance: item.index >= mention.end
-            ? item.index - mention.end
-            : mention.index >= item.end ? mention.index - item.end : 0
-        }))
-        .sort((a, b) => a.distance - b.distance)[0];
+      if (!selectedPlatform) {
+        return { error: 'I found multiple platforms but could not safely match this work entry. Please split the update into one platform per phrase.' };
+      }
 
-      const selectedPlatform = selectedMention?.name || platform;
       const selectedWorker = ['Rapido', 'Uber', 'Ola'].includes(selectedPlatform)
         ? 'bike_taxi'
         : ['Zomato', 'Swiggy', 'Blinkit', 'Zepto'].includes(selectedPlatform)
           ? 'delivery' : worker;
-      const selectedUnit = item.unit === 'jobs'
+      const selectedUnit = unit === 'jobs'
         ? (selectedWorker === 'bike_taxi' ? 'rides' : workerUnit)
-        : item.unit;
+        : unit;
       drafts.push({
         kind: 'job', title: `Completed ${selectedUnit}`,
-        count: item.count, unit: selectedUnit,
-        platform: selectedPlatform, worker: selectedWorker, detail: original
+        count, unit: selectedUnit, platform: selectedPlatform,
+        worker: selectedWorker, detail: original
       });
+      parsedWorkCount++;
     }
-  } else if (work) {
+  }
+
+  if (!parsedWorkCount && work) {
     const count = numberWords(text);
     if (count > 0) {
       drafts.push({ kind: 'job', title: `Completed ${workerUnit}`, count,
